@@ -14,16 +14,23 @@ sh iniciar.sh              # terraform apply + ansible (chama ajustar.sh)
 sh k8s_create_cluster.sh   # kubeadm init/join, weave, local-path, metrics-server
 sh conectar.sh             # ssh no master
 sh node_conectar.sh 2      # ssh no worker 2
+sh no_extra.sh             # acrescentar UM no ao cluster que ja esta no ar
+sh ajustar.sh              # reaplicar so o ansible, sem tocar no cluster
 sh destruir.sh             # terraform destroy
 ```
+
+**`k8s_create_cluster.sh` nunca roda duas vezes.** Ele faz `kubeadm init`, que
+destroi o cluster existente. Para crescer, `no_extra.sh`; para reconfigurar os
+nos, `ajustar.sh` — e nem este, enquanto houver medicao em andamento, porque o
+`ansible_docker.yml` reinicia o Docker sem perguntar.
 
 ## O que muda em relação ao `shift/`, e por quê
 
 | | `shift/` | `genai/` | Motivo |
 | :--- | :--- | :--- | :--- |
 | Tipo | `t2.large` | **`r5.large`** | t2 é burstável: ~40 min de CPU plena e cai para 60% de baseline, o que destrói a reprodutibilidade. r5.large tem **16 GiB** — o dobro de RAM pelo mesmo nº de vCPU, e RAM é o gargalo aqui. |
-| Nós | 4 (1+3) | **6 (1+5)** | 4 workers viram ranks (4 = 2², exigência do `distributed-llama`) e 1 hospeda n8n/LangGraph/Prometheus, fora dos ranks para não contaminar a medição. |
-| Disco | 50 GB raiz + 50 GB **não montado** | 40 GB raiz + **/models** | O `xvdb` do shift nunca é formatado nem montado: 50 GB ociosos por nó. Aqui ele vira `/models`, grande (80 GB) só no `node5`, que é onde o arquivo do modelo vive — o nó de aplicação, fora dos 4 ranks medidos. |
+| Nós | 4 (1+3) | **7 (1+6)** | Começou em 6: 4 workers viram ranks (4 = 2², exigência do `distributed-llama`) e 1 hospeda n8n/LangGraph/Prometheus, fora dos ranks para não contaminar a medição. O 7º entrou depois, por medição: o `gpt-oss-120b` tem 59,03 GiB e **precisa de 6 ranks**, não 5 — ver a Fase H. Com o code-server, são 8 das 9 instâncias da conta. |
+| Disco | 50 GB raiz + 50 GB **não montado** | 40 GB raiz + **/models** | O `xvdb` do shift nunca é formatado nem montado: 50 GB ociosos por nó. Aqui ele vira `/models`, grande (80 GB) nos nós listados em `indices_disco_modelos` — hoje `[5, 6]`, o nó de aplicação e o nó do `gpt-oss` — e um volume de rascunho nos demais. |
 | IAM | nenhum | **`LabInstanceProfile`** | Dá acesso a S3 para cachear os GGUF entre sessões, e credenciais que se renovam sozinhas — as copiadas à mão expiram no meio do trabalho. |
 | `user_data` | `../preparar.sh` | nenhum | Aquele script configura a VM do lab, não os nós: só dá `exit` no cloud-init. Some junto a última referência ao provider `hashicorp/template`, arquivado. |
 | ICMP | fechado | **aberto no VPC** | Sem ele não dá para usar `ping` entre nós — justamente o diagnóstico da rede, que é o gargalo do projeto. |
@@ -92,12 +99,67 @@ Para usar `kubectl` de fora do VPC, com o endpoint privado:
 ssh -L 6443:localhost:6443 -i ~/environment/labsuser.pem ec2-user@<ip-publico-do-master>
 ```
 
+## O que este cluster entregou
+
+Oito fases medidas, 103 medições consolidadas. Os números e o método estão em
+[`k8s-exemplos/llm/DESCRICAO.md`](https://github.com/tonanuvem/k8s-exemplos/blob/master/llm/DESCRICAO.md);
+aqui ficam só os três resultados que justificam a infraestrutura:
+
+| o que | configuração | medido |
+| :--- | :--- | ---: |
+| o modelo que **não cabe** em nenhuma máquina da conta | `gpt-oss-120b`, 59,03 GiB, 6 ranks PP | **1,94 tok/s** |
+| o modelo de 17 GiB que não cabe em 1 nó | `Qwen3-30B-A3B`, 4 nós, TP | **5,79 tok/s** |
+| atender uma sala de aula | 4 réplicas de `Qwen3-1,7B`, 1 por nó | **23,48 tok/s** agregados |
+
+A leitura que importa para quem opera: **distribuir só compensa quando o
+modelo não cabe.** Com `Qwen3-8B`, que cabe em um nó, quatro nós compram 5 a
+9% de geração e pioram o prefill; com `gemma-4-12B`, distribuir é **pior em
+todas as quatro medidas**. O cluster existe para alcançar modelo grande e para
+somar réplicas, não para acelerar modelo pequeno.
+
+## Operação: três armadilhas já pagas
+
+**1. `k8s_create_cluster.sh` é de uso único.** Ele faz `kubeadm init`. Rodar de
+novo num cluster vivo apaga o cluster. Para acrescentar nó, `no_extra.sh`, que
+dá `terraform apply`, regenera o inventário, roda o ansible **só no nó novo**
+(`--limit`) e por fim o `kubeadm join`. O `ansible_hosts.yml` está de fora de
+propósito: ele precisa das hostvars de todos os hosts e é incompatível com o
+`--limit`, então `/etc/hosts` não conhece o nó novo até o próximo `ajustar.sh`.
+Quando o node6 entrou por esse caminho, os seis nós anteriores continuaram com
+26 h de uptime e nenhuma medição foi perdida.
+
+**2. O `ebs_block_device` não recria a instância — e também não muda de
+tamanho.** Está medido: com Terraform v1.16.0 e provider `aws` v6.74.0, mover o
+disco grande de índice ou trocar `volume_size` de 80 para 10 dá **"No
+changes"** — o provider ignora a divergência depois da criação. O bloco está
+deprecado na v6 em favor de `aws_ebs_volume` + `aws_volume_attachment`. Na
+prática: **estes volumes são create-only.** Mudar `indices_disco_modelos` só
+tem efeito em nó que ainda não existe, e por isso o valor `[5, 6]` virou
+*default* no `variables.tf` em vez de um `-var` na linha de comando.
+
+**3. A integração de SSH do Amazon Q quebra o ssh e suja todo log.** O
+instalador do Q escreve um `Match all` + `Include` no `~/.ssh/config` com modo
+0664; o ssh recusa o arquivo ("Bad owner or permissions") e o `Match exec`
+imprime `error: Q_PARENT env variable not set` a cada conexão — no meio da
+saída do ansible e do `kubeadm join`, onde parece falha do join. O
+[`limpar-q-ssh.sh`](../limpar-q-ssh.sh) na raiz do repositório desfaz isso; ele
+já é chamado pelo `ajustar.sh` (no code-server) e por uma task do
+`ansible_utils.yml` (em cada nó), e pode ser rodado à mão em qualquer máquina.
+
 ## Ainda em aberto
 
-- O nó de GPU (`g6f.large`, 1/8 de L4) **cabe nesta subnet**, porque a AZ está
+- **O nó de GPU (`g6f.large`, 1/8 de L4) cabe nesta subnet**, porque a AZ está
   fixada em `us-east-1a` — uma das quatro que ofertam todos os tipos do plano,
-  a GPU inclusive (`1f`, que o shift pegou por sorte, não oferta). Ainda assim
-  a recomendação é rodá-lo **fora do k8s**, via SSH com a DLAMI
-  `ami-08cd9f6cf45ce3c86`: é baseline de nó único, e assim evita device plugin.
+  a GPU inclusive (`1f`, que o shift pegou por sorte, não oferta). A
+  recomendação segue a mesma: rodá-lo **fora do k8s**, via SSH com a DLAMI
+  `ami-08cd9f6cf45ce3c86`, porque é baseline de nó único e assim evita device
+  plugin. Mas hoje **não há instância livre**: 7 nós + code-server = 8 de 9, e
+  a 9ª é a margem de manobra.
 - Se o MTU de 8916 não melhorar os 285 Mbit/s medidos, o teto é da instância e
   o caminho é `c5n.large` (até 25 Gbps).
+- **O NodePort 30678 (n8n) está acessível da internet com `admin/admin`.** É
+  consciente, não esquecimento: o lab é efêmero e a turma precisa alcançar a
+  UI. Fica registrado para que a decisão seja decisão.
+- O executor da fila morre no stop/start da instância e precisa ser relançado à
+  mão:
+  `setsid nohup sh ~/fila/executar.sh > ~/fila/executor.log 2>&1 < /dev/null &`

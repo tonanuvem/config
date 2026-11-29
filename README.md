@@ -1,6 +1,36 @@
 # config
 
 Scripts para preparar e rodar os LABS no AWS Academy.
+
+## Qual pasta usar
+
+Cada pasta é um laboratório completo e independente, com o mesmo contrato:
+`iniciar.sh` sobe, `ajustar.sh` reaplica o Ansible, `conectar.sh` entra,
+`destruir.sh` derruba. O que muda é o que sobe.
+
+| pasta | o que sobe | quando usar |
+| :--- | :--- | :--- |
+| [`genai/`](genai/) | 7 × `r5.large`, kubeadm, `/models` em EBS | **inferência distribuída de LLM em CPU** — o lab com medições; tem [README próprio](genai/README.md) |
+| [`shift/`](shift/) | 4 × `t2.large`, kubeadm | lab de Kubernetes de uso geral |
+| [`cluster/`](cluster/) | 3 EC2 | alta disponibilidade e cluster |
+| [`eks/`](eks/) | EKS gerenciado | lab do EKS — ver o [README](eks/README.md) antes; rendeu 40 commits de atrito neste ambiente |
+| [`minikube/`](minikube/) | 1 EC2 com minikube | k8s de nó único |
+| [`ubuntu-vm/`](ubuntu-vm/), [`aws-vm/`](aws-vm/), [`vm-fiap/`](vm-fiap/) | 1 VM | code-server, dev, aulas de VM |
+| [`azure-cluster/`](azure-cluster/), [`azure-vm/`](azure-vm/) | Azure | equivalentes fora da AWS |
+| [`ansible/`](ansible/) | — | os playbooks que todos os fluxos acima reaproveitam |
+| [`docker/`](docker/) | — | imagens e compose usados nos labs |
+
+Dois scripts na raiz valem para qualquer pasta:
+
+- [`amazon-q-install.sh`](amazon-q-install.sh) — instala e configura o Amazon Q
+  CLI; é baixado por `wget` pelo `ansible_utils.yml`, por isso tem de ser
+  auto-contido.
+- [`limpar-q-ssh.sh`](limpar-q-ssh.sh) — desfaz a integração de SSH do Amazon Q,
+  que deixa o `~/.ssh/config` com 0664 (o ssh recusa o arquivo e **nada sai da
+  máquina**) e faz cada conexão imprimir `error: Q_PARENT env variable not
+  set`, inclusive no meio da saída do Ansible e do `kubeadm join`. Idempotente,
+  já chamado pelo `ajustar.sh` e por uma task do `ansible_utils.yml`.
+
 ---
 O pacote de cloud-init configura aspectos específicos de uma nova instância.
 
