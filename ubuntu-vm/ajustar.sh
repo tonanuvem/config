@@ -132,15 +132,14 @@ echo ""
 
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o LogLevel=error)
 CHAVE="$HOME/environment/labsuser.pem"
-CREDENCIAIS="$HOME/environment/credenciais/credentials"
+
+# A credencial da VM passa a vir do instance profile (ver
+# var.instance_profile no terraform), entao o arquivo do CloudShell nao e
+# mais copiado nem exigido aqui.
+REGIAO="${AWS_DEFAULT_REGION:-${AWS_REGION:-us-east-1}}"
 
 if [ ! -f "$CHAVE" ]; then
     echo "❌ Chave SSH não encontrada: $CHAVE"
-    exit 1
-fi
-
-if [ ! -f "$CREDENCIAIS" ]; then
-    echo "❌ Credenciais AWS não encontradas: $CREDENCIAIS"
     exit 1
 fi
 
@@ -371,16 +370,15 @@ REMOTO
          fi" \
         || falhar "Não foi possível sincronizar o repositório config em $NODE."
 
-    scp -q "${SSH_OPTS[@]}" -i "$CHAVE" \
-        "$CREDENCIAIS" \
-        ubuntu@"$NODE":/home/ubuntu/.aws/credentials \
-        || falhar "Não foi possível copiar as credenciais AWS para $NODE."
+    # So a regiao: a credencial vem do instance profile, via IMDS. Sem
+    # este arquivo o CLI exigiria --region em todo comando, porque antes
+    # quem o escrevia era o passo de credenciais do CloudShell.
+    printf '[default]\nregion = %s\noutput = json\n' "$REGIAO" \
+        | ssh "${SSH_OPTS[@]}" -i "$CHAVE" ubuntu@"$NODE" \
+            "cat > /home/ubuntu/.aws/config && chmod 600 /home/ubuntu/.aws/config" \
+        || falhar "Não foi possível configurar a região AWS em $NODE."
 
-    ssh "${SSH_OPTS[@]}" -i "$CHAVE" ubuntu@"$NODE" \
-        "chmod 600 /home/ubuntu/.aws/credentials" \
-        || falhar "Não foi possível proteger as credenciais em $NODE."
-
-    echo "✅ Repositório e credenciais atualizados em $NODE"
+    echo "✅ Repositório e região AWS ($REGIAO) configurados em $NODE"
     echo ""
 
     echo "Copiando labsuser.pem para $NODE..."
@@ -551,6 +549,68 @@ for I in "${!PLAYBOOKS[@]}"; do
 
     echo ""
 done
+
+# Na cadeia de resolucao do AWS SDK o arquivo ~/.aws/credentials vem ANTES
+# do IMDS -- mas NAO e "qualquer arquivo" que mascara o instance profile.
+# Medido numa VM viva com o perfil anexado (2026-11-29, instancia
+# i-092983f71433e8ea7), conferindo o Arn de sts get-caller-identity:
+#
+#   sem arquivo                       role funciona
+#   arquivo VAZIO (0 bytes)           role funciona
+#   so a secao [default], sem chave   role funciona
+#   access_key sem secret_access_key  "Partial credentials found in
+#                                     shared-credentials-file" -- quebra tudo
+#
+# Ou seja, o touch que a etapa "utils" faz NAO atrapalha: sem chave no
+# arquivo, o botocore nao acha credencial ali, segue a cadeia e cai no IMDS.
+# Quem mascara e arquivo COM chave, de duas formas:
+#
+#   parcial     PartialCredentials, e nem a role salva;
+#   completa    mas expirada -> ExpiredToken, e o SDK NAO volta para o IMDS.
+#               Foi o que aconteceu no code-server anterior, no mesmo dia: a
+#               credencial copiada do CloudShell venceu e todo comando da aws
+#               passou a dar ExpiredToken, com o perfil disponivel ao lado.
+#
+# Entao esta limpeza continua necessaria, pelo motivo certo: ela remove a
+# SOBRA DO FLUXO ANTIGO, nao o arquivo vazio. E vale como aviso operacional,
+# porque colar credencial nesse arquivo depois volta a mascarar a role e o
+# lab volta a expirar, mesmo com o perfil anexado.
+#
+# Roda depois do loop porque a etapa utils recria o arquivo (vazio).
+if [ -n "${IPS[0]:-}" ]; then
+
+    echo ""
+    echo "Garantindo que nada sombreie o instance profile..."
+
+    # Remover o arquivo SO SE o IMDS tiver uma role para substitui-lo.
+    # Numa VM criada antes desta mudanca -- ou com instance_profile = "" --
+    # nao ha perfil anexado, e remover a credencial estatica deixaria a VM
+    # sem credencial nenhuma: o sintoma e "NoCredentials" no primeiro
+    # comando da aws. Perder o acesso e pior que ter credencial que expira,
+    # entao nesse caso o arquivo fica e o script avisa o que fazer.
+    for N in $(seq 0 "$WORKER_NODES"); do
+        ROLE=$(ssh "${SSH_OPTS[@]}" -i "$CHAVE" ubuntu@"${IPS[$N]}" 'bash -s' 2>/dev/null <<'EOF'
+TOKEN=$(curl -s -m 5 -X PUT http://169.254.169.254/latest/api/token \
+    -H "X-aws-ec2-metadata-token-ttl-seconds: 60" 2>/dev/null) || true
+curl -s -m 5 -f -H "X-aws-ec2-metadata-token: $TOKEN" \
+    http://169.254.169.254/latest/meta-data/iam/security-credentials/ 2>/dev/null || true
+EOF
+        )
+
+        if [ -n "$ROLE" ]; then
+            ssh "${SSH_OPTS[@]}" -i "$CHAVE" ubuntu@"${IPS[$N]}" \
+                "rm -f /home/ubuntu/.aws/credentials" 2>/dev/null \
+                && echo "   ✅ ${IPS[$N]}: usando o perfil $ROLE pelo IMDS; credencial estatica removida" \
+                || echo "   ⚠️  ${IPS[$N]}: nao foi possivel remover (verifique manualmente)"
+        else
+            echo "   ⚠️  ${IPS[$N]}: sem instance profile anexado -- credencial estatica MANTIDA"
+            echo "      (a VM continua funcionando, mas a credencial expira na sessao do lab)"
+            echo "      Para anexar o perfil nesta VM, sem recriar:"
+            echo "         aws ec2 associate-iam-instance-profile \\"
+            echo "           --instance-id <id> --iam-instance-profile Name=LabInstanceProfile"
+        fi
+    done
+fi
 
 resumo_tempos
 
