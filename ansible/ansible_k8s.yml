@@ -160,7 +160,19 @@
             #RELEASE="$(curl -sSL https://dl.k8s.io/release/stable.txt)"
             ARCH="amd64"
             cd $DOWNLOAD_DIR
-            sudo curl -L --remote-name-all https://storage.googleapis.com/kubernetes-release/release/${RELEASE}/bin/linux/${ARCH}/{kubeadm,kubelet,kubectl}
+            # dl.k8s.io, nao storage.googleapis.com/kubernetes-release.
+            #
+            # O bucket kubernetes-release esta CONGELADO: ele responde 404 para
+            # qualquer versao nova (conferido em 29/11/2026 -- v1.37.2 da 404 la
+            # e 200 no dl.k8s.io). E "curl -L" sem "-f" GRAVA O CORPO DO ERRO:
+            # o /usr/local/bin/kubectl desta VM era um XML de 220 bytes
+            #   <Error><Code>NoSuchKey</Code>...No such object:
+            #   kubernetes-release/release/v1.37.2/bin/linux/amd64/kubectl
+            # com bit de execucao, entao "kubectl" falhava com erro de sintaxe
+            # de shell em vez de dizer que nao foi instalado. O "-f" e o que
+            # transforma isso em falha da task, que e onde um erro de download
+            # tem de aparecer.
+            sudo curl -fL --remote-name-all https://dl.k8s.io/release/${RELEASE}/bin/linux/${ARCH}/{kubeadm,kubelet,kubectl}
             sudo chmod +x {kubeadm,kubelet,kubectl}
 
             RELEASE_VERSION="v0.4.0"

@@ -6,9 +6,12 @@
   tasks:
   - name: Instalar versao especifica do kubeadm, kubectl e kubelet
     ansible.builtin.shell: |
-      wget https://storage.googleapis.com/kubernetes-release/release/v"{{ versao | default('1.17.11') }}"/bin/linux/amd64/kubectl
-      wget https://storage.googleapis.com/kubernetes-release/release/v"{{ versao | default('1.17.11') }}"/bin/linux/amd64/kubeadm
-      wget https://storage.googleapis.com/kubernetes-release/release/v"{{ versao | default('1.17.11') }}"/bin/linux/amd64/kubelet
+      # dl.k8s.io: o bucket kubernetes-release esta congelado e responde 404
+      # para qualquer versao nova (v1.37.2 da 404 la e 200 aqui, conferido em
+      # 29/11/2026). O "-nv" deixa a falha visivel no log do ansible.
+      wget -nv https://dl.k8s.io/release/v"{{ versao | default('1.17.11') }}"/bin/linux/amd64/kubectl
+      wget -nv https://dl.k8s.io/release/v"{{ versao | default('1.17.11') }}"/bin/linux/amd64/kubeadm
+      wget -nv https://dl.k8s.io/release/v"{{ versao | default('1.17.11') }}"/bin/linux/amd64/kubelet
 
       chmod +x kubectl
       chmod +x kubeadm
