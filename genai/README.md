@@ -146,6 +146,74 @@ saída do ansible e do `kubeadm join`, onde parece falha do join. O
 já é chamado pelo `ajustar.sh` (no code-server) e por uma task do
 `ansible_utils.yml` (em cada nó), e pode ser rodado à mão em qualquer máquina.
 
+## Destruir e subir do zero, medindo
+
+A criação deste cluster **nunca foi cronometrada**, porque ele foi crescendo em
+cima de si mesmo: a Fase H acrescentou o node6 a um cluster que já estava no ar,
+via `no_extra.sh`, e a subida original ficou sem registro. Depois de um
+`destroy` a oportunidade aparece **uma vez só** — se ninguém cronometrar, o
+número se perde até o próximo.
+
+Daí o [`cronometro.sh`](cronometro.sh), carregado pelo `iniciar.sh` e pelo
+`k8s_create_cluster.sh`. Ele grava `~/cronometro-genai.csv` com início, fim e
+duração de cada fase:
+
+| etapa | fases |
+| :--- | :--- |
+| `infra` | `terraform_init`, `terraform_plan`, `terraform_apply`, `espera_ssh_master`, `espera_ssh_workers`, `ansible` |
+| `cluster` | `kubeadm_init`, `kubeconfig_e_token`, `weave`, `kubeadm_join_workers`, `local_path`, `metrics_server`, `fila` |
+
+Se o `cronometro.sh` não estiver presente, as funções viram no-op e os dois
+scripts rodam exatamente como antes: **provisão não pode falhar por causa de
+instrumentação.**
+
+### Pré-voo: duas conferências antes do destroy
+
+**1. A branch do checkout do code-server.** O state do terraform vive em
+`~/environment/config/genai` **no code-server**, não na sua máquina. Se aquele
+checkout não estiver em `main`, o `apply` recria o cluster **antigo** —
+`quantidade = 6` e volume de modelos só no nó 0, sem o node6 e sem o segundo
+volume. O `gpt-oss-120b` não roda nessa topologia.
+
+```bash
+cd ~/environment/config && git branch --show-current && git log --oneline -1
+git pull        # se nao estiver em main
+```
+
+**2. Os modelos.** O `destruir.sh` avisa para conferir se os GGUF estão no S3
+antes — mas **não existe bucket no terraform**: o cache em S3 é passo manual, e
+se não foi feito, destruir significa rebaixar tudo. Para o plano das Fases I a N
+são **77 GiB** (`gpt-oss-120b` 59,03 + `Qwen3-30B-A3B` 17,0 + `Qwen3-1.7B`
+1,03). A última medição de download foi **7 min 53 s para 59,03 GiB** (~128
+MB/s), o que põe o download novo em **10 a 11 min**. É barato — esquecer que
+vai acontecer, não.
+
+### Destruir
+
+```bash
+cd ~/environment/config/genai && sh destruir.sh
+```
+
+Vai junto: as 7 instâncias, VPC, subnet, security group e internet gateway, os
+7 volumes raiz de 40 GB e os `ebs_block_device` (dois de 80 GB nos nós 5 e 6,
+cinco de 10 GB), **com todo o conteúdo de `/models`**.
+
+### Subir de volta, cronometrado
+
+```bash
+sh iniciar.sh                 # terraform, espera de ssh, ansible
+sh k8s_create_cluster.sh      # kubeadm init/join, weave, local-path, metrics, fila
+cat ~/cronometro-genai.csv
+```
+
+Esta é a **única** situação em que rodar o `k8s_create_cluster.sh` é seguro sem
+pensar duas vezes: ele faz `kubeadm init` e, com cluster no ar, apaga o cluster.
+Logo depois de um destroy, é exatamente o que se quer.
+
+O tempo de **download** não entra no cronômetro desses dois scripts: ele é
+medido pela [fila](fila/README.md), que já registra início, fim e duração de
+cada tarefa em `~/fila/logs/<id>.log` — foi de lá que saiu o 7 min 53 s acima.
+
 ## Ainda em aberto
 
 - **O nó de GPU (`g6f.large`, 1/8 de L4) cabe nesta subnet**, porque a AZ está

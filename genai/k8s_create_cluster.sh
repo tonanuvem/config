@@ -1,6 +1,20 @@
+# Cronometragem das fases, para medir a subida do zero. Se o cronometro.sh
+# nao estiver presente, cron_fase vira no-op e NADA aqui muda: a provisao nao
+# pode falhar por causa de instrumentacao.
+if [ -f "$(dirname "$0")/cronometro.sh" ]; then
+  . "$(dirname "$0")/cronometro.sh"
+fi
+if ! command -v cron_fase >/dev/null 2>&1; then
+  cron_inicio() { :; }
+  cron_fase() { :; }
+  cron_resumo() { :; }
+fi
+
 # conectar no master e configurar
 
 export DIRETORIO='/home/ec2-user'
+
+cron_inicio cluster
 # ~/environment/ip | awk -Fv '{ if ( !($1 ~  "None") ) { print } }'
 
 MASTER=$(terraform output -json ip_externo | jq .[] | jq .[0] | sed 's/"//g')
@@ -38,6 +52,7 @@ echo "sudo kubeadm init --control-plane-endpoint \$(hostname -I | awk '{print \$
 
 ### INICIANDO O MASTER via SSH
 ssh -oStrictHostKeyChecking=no -i ~/environment/labsuser.pem ec2-user@$MASTER 'bash -s' < master.sh
+cron_fase kubeadm_init
 
 #	Configurar o cliente kubectl:
 echo "mkdir -p $DIRETORIO/.kube" > master.sh
@@ -54,9 +69,11 @@ echo $TOKEN
 printf "\n\n"
 echo "   TOKEN ACIMA : KUBEADM JOIN"
 printf "\n\n"
+cron_fase kubeconfig_e_token
 echo "Master do Cluster foi inicializado. Agora vamos configurar a rede do cluster."
 # Configurar a rede do cluster:
 ssh -oStrictHostKeyChecking=no -i ~/environment/labsuser.pem ec2-user@$MASTER 'bash -s' < k8s_config_network_weave.sh
+cron_fase weave
 
 ### CONFIGURANDO OS NODES utilizando o KUBEADM JOIN:
 
@@ -75,6 +92,7 @@ for N in $(seq 1 $WORKER_NODES); do
     ssh -oStrictHostKeyChecking=no -i ~/environment/labsuser.pem ec2-user@$NODE 'bash -s' < workers.sh
 done
 
+cron_fase kubeadm_join_workers
 echo "   VERIFICANDO NODES NO MASTER :"
 printf "\n\n"
 ssh -oStrictHostKeyChecking=no -i ~/environment/labsuser.pem ec2-user@$MASTER 'kubectl get nodes'
@@ -87,14 +105,19 @@ ssh -oStrictHostKeyChecking=no -i ~/environment/labsuser.pem ec2-user@$MASTER '
   kubectl patch storageclass local-path -p "{\"metadata\": {\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"true\"}}}"
 '
 
+cron_fase local_path
+
 ### METRICAS
 echo ""
 echo "   Instalando metrics-server:"
 ssh -oStrictHostKeyChecking=no -i ~/environment/labsuser.pem ec2-user@$MASTER 'bash -s' < k8s_config_metrics.sh
 
 echo ""
+cron_fase metrics_server
 echo "   Instalando a fila de testes (instala, nao dispara):"
 sh "$(dirname "$0")/k8s_config_fila.sh"
+cron_fase fila
+cron_resumo
 
 printf "\n\n"
 echo "   CONFIGURAÇÕES REALIZADAS. FIM."

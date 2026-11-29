@@ -1,4 +1,23 @@
-terraform init; terraform plan; terraform apply -auto-approve
+# Cronometragem das fases, para medir a subida do zero. Se o cronometro.sh
+# nao estiver presente, cron_fase vira no-op e NADA aqui muda: a provisao nao
+# pode falhar por causa de instrumentacao.
+if [ -f "$(dirname "$0")/cronometro.sh" ]; then
+  . "$(dirname "$0")/cronometro.sh"
+fi
+if ! command -v cron_fase >/dev/null 2>&1; then
+  cron_inicio() { :; }
+  cron_fase() { :; }
+  cron_resumo() { :; }
+fi
+
+cron_inicio infra
+
+terraform init
+cron_fase terraform_init
+terraform plan
+cron_fase terraform_plan
+terraform apply -auto-approve
+cron_fase terraform_apply
 echo ""
 echo " Iniciando configurações: "
 MASTER=$(terraform output -json ip_externo | jq .[] | jq .[0] | sed 's/"//g')
@@ -13,6 +32,7 @@ echo ""
 echo "   Aguardando Master com IP = $MASTER: "
 while [ $(ssh -q -oStrictHostKeyChecking=no -i ~/environment/labsuser.pem ec2-user@$MASTER "echo CONECTADO" | grep CONECTADO | wc -l) != '1' ]; do { printf .; sleep 1; } done
 echo "   Conectado ao MASTER"
+cron_fase espera_ssh_master
 
 # Aguardando Nodes
 for N in $(seq 1 $WORKER_NODES); do
@@ -21,11 +41,14 @@ for N in $(seq 1 $WORKER_NODES); do
     while [ $(ssh -q -oStrictHostKeyChecking=no -i ~/environment/labsuser.pem ec2-user@$NODE "echo CONECTADO" | grep CONECTADO | wc -l) != '1' ]; do { printf .; sleep 1; } done
     echo "   Conectado ao Node $N"
 done
+cron_fase espera_ssh_workers
 
 echo ""
 echo "---"
 echo "   Realizando ajustes (usando o Ansible): "
 sh ajustar.sh
+cron_fase ansible
+cron_resumo
 
 echo ""
 echo " Nodes (VMs) iniciados e configurados"
