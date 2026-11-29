@@ -46,6 +46,56 @@ export PATH="$HOME/.local/bin:$PATH"
 
 
 
+# ---------------------------------------------------------------------------
+# Desativar a integracao de SSH do Amazon Q
+# ---------------------------------------------------------------------------
+#
+# O instalador do Q escreve em ~/.ssh/config:
+#
+#     # Amazon Q SSH Integration. Keep at the bottom of this file.
+#     Match all
+#       Include "~/.local/share/amazon-q/ssh"
+#
+# e o arquivo incluido tem:
+#
+#     Match exec "command -v q && q internal generate-ssh --remote-host %h ..."
+#
+# Isso quebra DUAS coisas neste lab:
+#
+# 1. O arquivo e criado com 0664. O ssh RECUSA config com permissao de
+#    grupo e aborta com "Bad owner or permissions on ~/.ssh/config" -- ou
+#    seja, nenhum ssh SAINDO da maquina funciona. No master isso impede o
+#    diagnostico mais basico (ssh do master para um worker).
+#
+# 2. O "Match exec" roda "q internal generate-ssh" a cada ssh, e fora do
+#    terminal do Q ele imprime "error: Q_PARENT env variable not set" no
+#    stderr. Em script de automacao isso suja todo log de provisionamento e,
+#    pior, mascara erro de verdade -- a linha aparece no meio da saida do
+#    kubeadm join como se fosse falha do join.
+#
+# O Q CLI continua funcionando normalmente: a integracao de SSH so serve
+# para levar o contexto do Q para a maquina remota, que nao e o caso aqui.
+if [ -f "$HOME/.ssh/config" ]; then
+  echo "⚙️ Desativando a integracao de SSH do Amazon Q..."
+  python3 - "$HOME/.ssh/config" <<'PYEOF'
+import sys
+p = sys.argv[1]
+linhas = open(p).read().splitlines(keepends=True)
+saida, pular = [], 0
+for i, l in enumerate(linhas):
+    if pular > 0:
+        pular -= 1
+        continue
+    if "Amazon Q SSH Integration" in l:
+        # o bloco e comentario + "Match all" + o Include indentado
+        pular = 2
+        continue
+    saida.append(l)
+open(p, "w").write("".join(saida))
+PYEOF
+  chmod 600 "$HOME/.ssh/config"
+fi
+
 echo "⚙️ Aplicando Configurações do Amazon Q CLI..."
 AGENTS_DIR="$HOME/.aws/amazonq/cli-agents"
 mkdir -p "$AGENTS_DIR"
