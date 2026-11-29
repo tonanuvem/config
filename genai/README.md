@@ -148,11 +148,47 @@ já é chamado pelo `ajustar.sh` (no code-server) e por uma task do
 
 ## Destruir e subir do zero, medindo
 
-A criação deste cluster **nunca foi cronometrada**, porque ele foi crescendo em
-cima de si mesmo: a Fase H acrescentou o node6 a um cluster que já estava no ar,
-via `no_extra.sh`, e a subida original ficou sem registro. Depois de um
-`destroy` a oportunidade aparece **uma vez só** — se ninguém cronometrar, o
-número se perde até o próximo.
+A criação deste cluster **nunca tinha sido cronometrada**, porque ele foi
+crescendo em cima de si mesmo: a Fase H acrescentou o node6 a um cluster que já
+estava no ar, via `no_extra.sh`, e a subida original ficou sem registro. Depois
+de um `destroy` a oportunidade aparece **uma vez só**.
+
+**Medido em 29/11/2026, do zero, com a conta vazia:**
+
+| etapa | fase | tempo |
+| :--- | :--- | ---: |
+| `infra` | `terraform_init` | 9 s |
+| | `terraform_plan` | 6 s |
+| | `terraform_apply` (7 × `r5.large`) | 33 s |
+| | `espera_ssh_master` | 12 s |
+| | `espera_ssh_workers` (6 nós) | 21 s |
+| | **`ansible`** | **5 min 2 s** |
+| | | **6 min 23 s** |
+| `cluster` | `kubeadm_init` | 24 s |
+| | `kubeconfig_e_token` | 1 s |
+| | `weave` | 21 s |
+| | `kubeadm_join_workers` (6) | 27 s |
+| | `local_path` | 1 s |
+| | `metrics_server` | 40 s |
+| | `fila` | 7 s |
+| | | **2 min 1 s** |
+| | **subida do zero** | **8 min 24 s** |
+
+Três coisas que esses números decidem:
+
+- **o ansible é 302 s de 504 s, ou 60% da subida inteira.** É o único alvo que
+  vale otimizar; o `terraform_apply` são 33 s e o `kubeadm` inteiro, 2 min.
+- **a AWS não é o gargalo.** Criar sete `r5.large` levou 33 segundos, e esperar
+  o SSH dos sete, outros 33. Quem demora é configurar, não provisionar.
+- **o `metrics_server` custa mais que o `kubeadm_init`** (40 s contra 24 s), o
+  que é desproporcional para uma dependência de conveniência -- mas ele é o KPI
+  de infraestrutura mais barato do plano, então fica.
+
+**E a regressão do Q_PARENT ficou provada nesta subida:** `grep -c Q_PARENT` no
+log inteiro dos sete hosts deu **zero**. Antes da correção, cada `kubeadm join`
+e cada conexão do ansible imprimia `error: Q_PARENT env variable not set`. Era
+a única forma de provar — numa provisão do zero, não numa máquina já limpa à
+mão. Todos os sete hosts fecharam com `failed=0 unreachable=0`.
 
 Daí o [`cronometro.sh`](cronometro.sh), carregado pelo `iniciar.sh` e pelo
 `k8s_create_cluster.sh`. Ele grava `~/cronometro-genai.csv` com início, fim e
@@ -312,6 +348,18 @@ ansible e **nada** do terraform nem do `kubeadm`; o snapshot de modelos fica
 entre empate e 10% pior no relogio da primeira subida. Se o snapshot vier
 melhor que o download, a premissa do lazy loading esta errada e vale investigar
 antes de publicar.
+
+Com a base medida (504 s, dos quais 302 s de ansible), a previsao fica em
+numero: a AMI levaria a subida do zero para algo entre **4 min 20 s e 5 min**,
+economizando de 3 a 4 minutos. Vale, mas e menos espetacular do que parecia
+antes de medir -- e **nao resolve** os 2 min do `kubeadm`, que agora sao a
+maior parte do que sobra.
+
+Falta um numero para fechar essa conta: **quanto de cada playbook**. O
+cronometro mede o ansible como um bloco so, e so o `hostname` e o `hosts` nao
+assam. Acrescentar a mesma cronometragem por playbook no `genai/ajustar.sh` --
+como o `ubuntu-vm/ajustar.sh` ja tem -- diria exatamente quanto a AMI compra,
+em vez de estimar por analogia.
 
 ## Ainda em aberto
 
