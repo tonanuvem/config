@@ -160,6 +160,25 @@
       args:
         executable: /bin/bash
 
+    # A integracao de SSH do Amazon Q quebra todo ssh que SAI do no (deixa o
+    # ~/.ssh/config com 0664, que o ssh recusa) e imprime
+    # "error: Q_PARENT env variable not set" a cada conexao -- inclusive no meio
+    # da saida deste playbook e do kubeadm join. O amazon-q-install.sh acima ja
+    # limpa no fim dele, mas esta task roda de novo por dois motivos: conserta
+    # no que foi provisionado por uma versao antiga do instalador, e continua
+    # consertando se o instalador do Q voltar a escrever o bloco. O "script"
+    # copia e executa; o proprio script explica o resto.
+    - name: Desativar a integração SSH do Amazon Q (quebra ssh e polui log)
+      ansible.builtin.script: "{{ playbook_dir }}/../limpar-q-ssh.sh"
+      args:
+        executable: /bin/sh
+      register: limpar_q_ssh
+      changed_when: "'REMOVIDO' in limpar_q_ssh.stdout"
+
+    - name: Mostrar o resultado da limpeza
+      ansible.builtin.debug:
+        msg: "{{ limpar_q_ssh.stdout_lines }}"
+
 # Google Antigravity CLI (agy) para o fluxo do ubuntu-vm.
 #
 # Substitui o antigo @google/gemini-cli (descontinuado para contas individuais)

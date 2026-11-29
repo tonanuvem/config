@@ -1,5 +1,12 @@
 # Aguardando:
 echo ""
+# A integracao de SSH do Amazon Q no PROPRIO code-server faz cada ssh deste
+# script e cada conexao do ansible imprimir "error: Q_PARENT env variable not
+# set" -- e, quando o ~/.ssh/config fica com 0664, o ssh recusa o arquivo e
+# nada sai daqui. A task equivalente no ansible_utils.yml cuida dos nos; esta
+# linha cuida da maquina que abre as conexoes. Idempotente.
+sh "$(dirname "$0")/../limpar-q-ssh.sh" || true
+
 export ANSIBLE_PYTHON_INTERPRETER=auto_silent
 export ANSIBLE_DEPRECATION_WARNINGS=false
 export ANSIBLE_DISPLAY_SKIPPED_HOSTS=false
