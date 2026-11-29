@@ -550,11 +550,33 @@ for I in "${!PLAYBOOKS[@]}"; do
     echo ""
 done
 
-# Na cadeia de resolucao do AWS SDK, o arquivo ~/.aws/credentials vem
-# ANTES do IMDS. Qualquer arquivo ali -- inclusive o vazio que a etapa
-# "utils" cria com touch -- pode mascarar o instance profile, e o sintoma
-# seria o lab seguir com credencial que expira, como se nada tivesse
-# mudado. Roda depois do loop justamente porque a etapa utils o recria.
+# Na cadeia de resolucao do AWS SDK o arquivo ~/.aws/credentials vem ANTES
+# do IMDS -- mas NAO e "qualquer arquivo" que mascara o instance profile.
+# Medido numa VM viva com o perfil anexado (2026-11-29, instancia
+# i-092983f71433e8ea7), conferindo o Arn de sts get-caller-identity:
+#
+#   sem arquivo                       role funciona
+#   arquivo VAZIO (0 bytes)           role funciona
+#   so a secao [default], sem chave   role funciona
+#   access_key sem secret_access_key  "Partial credentials found in
+#                                     shared-credentials-file" -- quebra tudo
+#
+# Ou seja, o touch que a etapa "utils" faz NAO atrapalha: sem chave no
+# arquivo, o botocore nao acha credencial ali, segue a cadeia e cai no IMDS.
+# Quem mascara e arquivo COM chave, de duas formas:
+#
+#   parcial     PartialCredentials, e nem a role salva;
+#   completa    mas expirada -> ExpiredToken, e o SDK NAO volta para o IMDS.
+#               Foi o que aconteceu no code-server anterior, no mesmo dia: a
+#               credencial copiada do CloudShell venceu e todo comando da aws
+#               passou a dar ExpiredToken, com o perfil disponivel ao lado.
+#
+# Entao esta limpeza continua necessaria, pelo motivo certo: ela remove a
+# SOBRA DO FLUXO ANTIGO, nao o arquivo vazio. E vale como aviso operacional,
+# porque colar credencial nesse arquivo depois volta a mascarar a role e o
+# lab volta a expirar, mesmo com o perfil anexado.
+#
+# Roda depois do loop porque a etapa utils recria o arquivo (vazio).
 if [ -n "${IPS[0]:-}" ]; then
 
     echo ""
