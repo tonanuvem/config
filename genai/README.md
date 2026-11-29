@@ -214,6 +214,105 @@ O tempo de **download** não entra no cronômetro desses dois scripts: ele é
 medido pela [fila](fila/README.md), que já registra início, fim e duração de
 cada tarefa em `~/fila/logs/<id>.log` — foi de lá que saiu o 7 min 53 s acima.
 
+## O caminho da AMI: o que vale assar, e o que nao assa
+
+Validado na conta em 29/11/2026, por `--dry-run`: **`CreateImage`,
+`CreateSnapshot` e `RegisterImage` sao PERMITIDOS** -- os tres devolveram
+`DryRunOperation`, "Request would have succeeded". E o corpo do documento do
+Learner Lab lista "My AMIs" entre as AMIs suportadas para subir instancia. Ou
+seja, a rota existe.
+
+O que ela resolve depende do TAMANHO do volume, e e aqui que a intuicao erra.
+
+### O root: assa bem
+
+Pelos tempos do proprio `ubuntu-vm/ajustar.sh` (359 s no total), o que uma AMI
+levaria pronto:
+
+| etapa | tempo | assa? |
+| :--- | ---: | :--- |
+| preparacao | 24 s | nao |
+| hostname | 6 s | **nao** -- a AMI nasce com um nome so |
+| desligamento | 4 s | nao |
+| utils | 76 s | sim |
+| terraform | 62 s | nao -- e AWS, nao ansible |
+| docker | 48 s | sim |
+| k8s | 26 s | sim |
+| dev_java | 58 s | sim |
+| dev_node | 22 s | sim |
+| code_server_ubuntu | 33 s | sim |
+| **total** | **359 s** | **263 s assaveis (73%)** |
+
+Um volume raiz tem 4 a 8 GB usados, e restaurar isso de snapshot custa menos de
+um minuto -- e nem e lido por inteiro. O ganho e liquido.
+
+### O volume de modelos: NAO assa, e a conta prova
+
+A tentacao e obvia: snapshot do `/models` com os GGUF dentro, e o download
+desaparece. Mas o download medido na Fase H foi de **59,03 GiB em 7 min 53 s =
+134 MB/s**, e o teto de um gp3 no default e ~125 MB/s. **O download estava
+preso no disco, nao na rede.** Entao:
+
+| | relogio |
+| :--- | ---: |
+| baixar os 77 GiB do conjunto novo | **10 min 17 s** |
+| restaurar os mesmos 77 GiB de snapshot (lazy load, mesmo teto) | **11 min 1 s** |
+
+Volume restaurado de snapshot tem **lazy loading**: o bloco so vem do S3 na
+primeira leitura, no mesmo teto de throughput. Para 4 GB isso e invisivel; para
+77 GiB e um empate -- e pode ser pior, porque a latencia por bloco vindo do S3
+e maior que a de um gp3 local.
+
+**Entao o snapshot de modelos nao se justifica pelo relogio.** Ele se justifica
+por outras tres coisas, que valem dizer para a decisao nao ficar baseada numa
+economia de tempo que nao existe:
+
+- independencia do HuggingFace (disponibilidade, limite de taxa, URL que muda);
+- sobrevive ao `destruir.sh`, que hoje apaga 77 GiB sem rede de seguranca --
+  e o aviso do proprio `destruir.sh` manda conferir o S3, que nunca existiu;
+- conteudo deterministico: ninguem re-quantiza o arquivo debaixo da medicao.
+
+Custo: ~USD 3,85/mes de snapshot, no orcamento do lab.
+
+### O que NENHUMA AMI remove
+
+- **hostname por no.** A imagem nasce com um nome; sete nos sairiam iguais.
+  O `ansible_hostname.yml` continua necessario.
+- **`/etc/hosts`.** Os IPs privados mudam quando as instancias sao recriadas.
+- **`kubeadm init` e `join`.** O token e temporario e os SANs do certificado
+  sao do IP do momento -- este projeto ja pagou essa licao com o endpoint no IP
+  publico.
+
+### E tres coisas obrigatorias ANTES de tirar a imagem
+
+Senao a AMI nasce quebrada:
+
+```bash
+sudo kubeadm reset -f                  # senao a imagem carrega etcd de outro cluster
+sudo cloud-init clean --logs           # para o cloud-init reexecutar na instancia nova
+sudo rm -f /etc/ssh/ssh_host_*         # senao os sete nos compartilham identidade
+sudo truncate -s 0 /etc/machine-id     # idem, para journald e systemd
+```
+
+### A ordem, e por que ela importa
+
+Assar antes de medir perde a medicao de base para sempre, e sem base nao da
+para dizer que a AMI ajudou. Entao:
+
+1. subir o cluster uma vez, **cronometrado** (`cronometro.sh`);
+2. baixar os modelos, medindo;
+3. no fim da sessao, limpar e assar: AMI de um no pronto e, se a robustez
+   justificar, snapshot do `/models`;
+4. destruir;
+5. subir de novo com a AMI e medir **a mesma coisa** -- a diferenca das duas
+   linhas do CSV e o ganho real.
+
+**Previsao registrada antes de medir:** a AMI corta de 60 a 75% do tempo de
+ansible e **nada** do terraform nem do `kubeadm`; o snapshot de modelos fica
+entre empate e 10% pior no relogio da primeira subida. Se o snapshot vier
+melhor que o download, a premissa do lazy loading esta errada e vale investigar
+antes de publicar.
+
 ## Ainda em aberto
 
 - **O nó de GPU (`g6f.large`, 1/8 de L4) cabe nesta subnet**, porque a AZ está
