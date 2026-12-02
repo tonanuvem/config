@@ -340,6 +340,42 @@ esperar_conexao() {
     return 1
 }
 
+# ------------------------------------------------------------
+# Explorador limpo no vscode.dev
+#
+# O vscode.dev le as configuracoes da propria VM em
+# ~/.vscode-server/data/Machine/settings.json, que valem para quem abrir
+# o tunel e tem prioridade sobre as do navegador. Aqui entram as mesmas
+# do code-server (playbook): esconder arquivos e pastas ocultos e nao
+# perguntar se confia na pasta. So JUNTA as duas chaves ao que existir;
+# tema, terminal etc. ficam com o aluno.
+# ------------------------------------------------------------
+
+ARQ_SETTINGS="$HOME/.vscode-server/data/Machine/settings.json"
+
+configurar_editor() {
+    mkdir -p "$(dirname "$ARQ_SETTINGS")" || return 0
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$ARQ_SETTINGS" <<'EOF' || aviso "Não consegui ajustar $ARQ_SETTINGS (siga sem ele)."
+import json, sys
+p = sys.argv[1]
+try:
+    s = json.load(open(p))
+    if not isinstance(s, dict):
+        raise ValueError
+except FileNotFoundError:
+    s = {}
+except Exception:
+    sys.exit(0)          # arquivo editado a mao e invalido: nao mexe
+s.setdefault("files.exclude", {})["**/.*"] = True
+s.setdefault("security.workspace.trust.enabled", False)
+json.dump(s, open(p, "w"), indent=2)
+EOF
+    elif [ ! -s "$ARQ_SETTINGS" ]; then
+        printf '{\n  "files.exclude": { "**/.*": true },\n  "security.workspace.trust.enabled": false\n}\n' > "$ARQ_SETTINGS"
+    fi
+}
+
 cmd_ativar() {
     local nome
 
@@ -353,6 +389,7 @@ cmd_ativar() {
     nome=$(escolher_nome "${1:-}") || return 1
     echo "  Nome do túnel    : $nome"
 
+    configurar_editor
     garantir_login || return 1
     instalar_servico "$nome" || return 1
     esperar_conexao && ok "Túnel no ar."

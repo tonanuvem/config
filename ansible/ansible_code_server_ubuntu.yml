@@ -92,6 +92,38 @@
         group: root
         mode: "0755"
 
+    # Explorador limpo no vscode.dev: o tunel le as configuracoes da VM em
+    # ~/.vscode-server/data/Machine/settings.json. As mesmas do code-server
+    # acima (ocultos escondidos, sem pergunta de confianca). force: no para
+    # nao apagar o que ja existir; o vscode.sh junta as chaves nesse caso.
+    # Cada nivel criado com o dono certo (o file so ajusta o ultimo).
+    - name: Criar pastas de configuracao do VS Code Tunnel
+      file:
+        path: "/home/{{ code_server_user }}/{{ item }}"
+        state: directory
+        owner: "{{ code_server_user }}"
+        group: "{{ code_server_user }}"
+        mode: "0755"
+      loop:
+        - .vscode-server
+        - .vscode-server/data
+        - .vscode-server/data/Machine
+
+    - name: Configuracoes do VS Code Tunnel (settings.json da VM)
+      copy:
+        dest: "/home/{{ code_server_user }}/.vscode-server/data/Machine/settings.json"
+        force: no
+        content: |
+          {
+            "files.exclude": {
+              "**/.*": true
+            },
+            "security.workspace.trust.enabled": false
+          }
+        owner: "{{ code_server_user }}"
+        group: "{{ code_server_user }}"
+        mode: "0644"
+
     - name: Criar diretório para (settings.json)
       file:
         path: "/home/{{ code_server_user }}/.local/share/code-server/User"
