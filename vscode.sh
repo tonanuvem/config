@@ -293,8 +293,26 @@ garantir_linger() {
     echo "     Rode:  sudo loginctl enable-linger $USER"
 }
 
+# Nome em uso: um tunel antigo com o mesmo nome (de uma VM destruida sem
+# "desativar") continua registrado na conta do GitHub por cerca de um dia.
+# O CLI acusa isso na instalacao ou, depois, no log do servico.
+NOME_EM_USO_RE='already in use|already exists|is in use|name.*(taken|in use|unavailable)'
+nome_em_uso() { grep -qiE "$NOME_EM_USO_RE"; }
+INICIO_SERVICO=0
+log_servico() {
+    journalctl --user -u "$UNIDADE" --since "@$INICIO_SERVICO" --no-pager 2>/dev/null
+}
+
+# Variacao do nome para a tentativa N (2, 3...), dentro dos 20 caracteres:
+# fiaplab-mariasilva -> fiaplab-mariasilva2.
+variacao_nome() {
+    local base="$1" n="$2"
+    printf '%s%s' "${base:0:$((MAX_NOME - ${#n}))}" "$n"
+}
+
+# Retorna 0 (instalado), 1 (falha) ou 2 (nome em uso).
 instalar_servico() {
-    local nome="$1" atual
+    local nome="$1" atual saida rc
 
     atual=$(nome_salvo || true)
 
@@ -310,7 +328,14 @@ instalar_servico() {
     fi
 
     echo "  Registrando o túnel $nome..."
-    if ! code tunnel service install --accept-server-license-terms --name "$nome" </dev/null; then
+    INICIO_SERVICO=$(date +%s)
+    saida=$(code tunnel service install --accept-server-license-terms --name "$nome" </dev/null 2>&1)
+    rc=$?
+    [ -n "$saida" ] && printf '%s\n' "$saida" | sed 's/^/     /'
+    if printf '%s' "$saida" | nome_em_uso; then
+        return 2
+    fi
+    if [ "$rc" -ne 0 ]; then
         erro "Falha ao instalar o serviço do túnel."
         echo "     Detalhes:  code tunnel service log"
         return 1
@@ -323,6 +348,7 @@ instalar_servico() {
     garantir_linger
 }
 
+# Retorna 0 (conectado), 1 (ainda nao respondeu) ou 2 (nome em uso).
 esperar_conexao() {
     local i
     printf '  Aguardando o túnel conectar'
@@ -330,6 +356,10 @@ esperar_conexao() {
         if conectado; then
             echo ""
             return 0
+        fi
+        if log_servico | nome_em_uso; then
+            echo ""
+            return 2
         fi
         printf '.'
         sleep 2
@@ -391,8 +421,45 @@ cmd_ativar() {
 
     configurar_editor
     garantir_login || return 1
-    instalar_servico "$nome" || return 1
-    esperar_conexao && ok "Túnel no ar."
+
+    local base="$nome" tent=1 rc resp novo
+    while true; do
+        instalar_servico "$nome"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            esperar_conexao
+            rc=$?
+            [ "$rc" -eq 0 ] && ok "Túnel no ar."
+            [ "$rc" -eq 1 ] && rc=0      # segue tentando sozinho
+        fi
+        [ "$rc" -eq 2 ] || break
+
+        # Nome em uso: desfaz e propoe a proxima variacao.
+        code tunnel service uninstall >/dev/null 2>&1 || true
+        rm -f "$ARQ_NOME"
+        tent=$((tent + 1))
+        if [ "$tent" -gt 9 ]; then
+            erro "Nenhuma variação de $base ficou livre."
+            return 1
+        fi
+        novo=$(variacao_nome "$base" "$tent")
+        echo ""
+        aviso "O nome $nome já está em uso."
+        echo "     Provavelmente é o túnel de uma VM destruída sem desativar:"
+        echo "     o nome volta a ficar livre em cerca de um dia."
+        if [ -z "${VSCODE_NOME:-}" ] && tem_tty; then
+            read -rp "  Usar $novo? [Enter aceita, ou digite outro nome]: " resp </dev/tty || return 1
+            if [ -n "$resp" ]; then
+                novo=$(gerar_nome "$resp") || { erro "Use letras e números."; continue; }
+                base="$novo"; tent=1
+            fi
+        else
+            echo "     Tentando $novo."
+        fi
+        nome="$novo"
+        echo "  Nome do túnel    : $nome"
+    done
+    [ "$rc" -eq 0 ] || return 1
 
     mostrar_endereco "$nome"
     echo "  O túnel sobe sozinho quando a VM liga; o endereço não muda."
@@ -400,14 +467,29 @@ cmd_ativar() {
     echo ""
 }
 
+# Para o servico E cancela o registro do tunel na conta do GitHub, o que
+# libera o nome na hora. So parar o servico deixava o nome reservado por
+# cerca de um dia -- e quem recriava a VM recebia "nome em uso".
 cmd_desativar() {
+    local n
     cli_ok || { echo "  VS Code CLI não instalado: nada a desativar."; return 0; }
-    if servico_instalado; then
-        code tunnel service uninstall
-        ok "Túnel desativado. Para ativar de novo: bash vscode.sh"
-    else
-        echo "  O serviço do túnel não está instalado."
+    n=$(nome_salvo || true)
+
+    if ! servico_instalado && [ -z "$n" ]; then
+        echo "  O túnel não está ativo nesta VM."
+        return 0
     fi
+
+    servico_instalado && code tunnel service uninstall >/dev/null 2>&1
+    if logado && code tunnel unregister >/dev/null 2>&1; then
+        rm -f "$ARQ_NOME"
+        ok "Túnel desativado${n:+ e o nome $n liberado}."
+    else
+        rm -f "$ARQ_NOME"
+        aviso "Serviço parado, mas não consegui liberar o nome${n:+ $n}."
+        echo "     Ele volta a ficar livre sozinho em cerca de um dia."
+    fi
+    echo "  Para ativar de novo: bash vscode.sh"
 }
 
 case "${1:-}" in
